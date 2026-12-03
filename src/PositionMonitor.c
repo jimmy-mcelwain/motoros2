@@ -10,6 +10,10 @@
 PositionMonitor_Publishers g_publishers_PositionMonitor;
 PositionMonitor_Messages g_messages_PositionMonitor;
 
+//tool number currently used in the name of each robot's TCP frame. Only accessed
+//by the task which calculates and publishes the transforms.
+static int tcpFrameTool[MAX_CONTROLLABLE_GROUPS];
+
 
 static void Ros_PositionMonitor_Initialize_GlobalJointStatePublisher(rmw_qos_profile_t const* const qos_profile);
 static void Ros_PositionMonitor_Initialize_PerGroupJointStatePublisher(rmw_qos_profile_t const* const qos_profile, CtrlGroup* const ctrlGroup, int grpIndex);
@@ -210,6 +214,8 @@ static void Ros_PositionMonitor_Initialize_TfPublisher(rmw_qos_profile_t const* 
 
         snprintf(formatBuffer, MAX_TF_FRAME_NAME_LENGTH, "%sr%d/tcp_%d", frame_prefix, robotIterator + 1, g_Ros_Controller.ctrlGroups[robotIterator]->tool);
         rosidl_runtime_c__String__assign(&g_messages_PositionMonitor.transform->transforms.data[i + tfLink_FlangeToTcp].child_frame_id, formatBuffer);
+        //renamed by Ros_PositionMonitor_CalculateTransforms(..) when the active tool changes
+        tcpFrameTool[robotIterator] = g_Ros_Controller.ctrlGroups[robotIterator]->tool;
 
         robotIterator += 1;
     }
@@ -250,6 +256,22 @@ void Ros_PositionMonitor_Cleanup()
     MOTOROS2_MEM_TRACE_REPORT(pos_mon_fini);
 }
 
+void Ros_PositionMonitor_UpdateTcpFrameName(rosidl_runtime_c__String* tcpFrameName, int tool)
+{
+    //TCP frames are named '<prefix>rN/tcp_<tool>' (see Ros_PositionMonitor_Initialize_TfPublisher(..))
+    char* toolNumber = strrchr(tcpFrameName->data, '_');
+    if (toolNumber == NULL)
+        return;
+    toolNumber += 1;
+
+    char formatBuffer[MAX_TF_FRAME_NAME_LENGTH];
+    int length = snprintf(formatBuffer, MAX_TF_FRAME_NAME_LENGTH, "%.*s%d", (int)(toolNumber - tcpFrameName->data), tcpFrameName->data, tool);
+    if (length < 0 || length >= MAX_TF_FRAME_NAME_LENGTH)
+        return;
+
+    rosidl_runtime_c__String__assign(tcpFrameName, formatBuffer);
+}
+
 void Ros_PositionMonitor_CalculateTransforms(int groupIndex, long* pulsePos_moto, long* pulsePos_moto_track, INT64 timestamp)
 {
     double track_pos_meters[MAX_PULSE_AXES];
@@ -262,6 +284,15 @@ void Ros_PositionMonitor_CalculateTransforms(int groupIndex, long* pulsePos_moto
     //some things (like external axes) cannot be converted to cartesian
     if (!Ros_CtrlGroup_IsRobot(group))
         return;
+
+    //the 'select_motion_tool' service may change the tool from another task, so
+    //read it once: the TCP transform and the TCP frame name must use the same tool
+    int tool = group->tool;
+    if (tool != tcpFrameTool[groupIndex])
+    {
+        Ros_PositionMonitor_UpdateTcpFrameName(&g_messages_PositionMonitor.transform->transforms.data[(groupIndex * NUMBER_TRANSFORM_LINKS_PER_ROBOT) + tfLink_FlangeToTcp].child_frame_id, tool);
+        tcpFrameTool[groupIndex] = tool;
+    }
 
     //this CtrlGroup's pose can be converted, so update ROS transforms
 
@@ -350,13 +381,13 @@ void Ros_PositionMonitor_CalculateTransforms(int groupIndex, long* pulsePos_moto
 
     long anglePos_moto[MAX_PULSE_AXES];
     mpConvPulseToAngle(groupIndex, pulsePos_moto, anglePos_moto);
-    mpConvAxesToCartPos(groupIndex, anglePos_moto, group->tool, &figure, &cartesian_moto);
+    mpConvAxesToCartPos(groupIndex, anglePos_moto, tool, &figure, &cartesian_moto);
 
     //Get current position of TCP
     mpZYXeulerToFrame(&cartesian_moto, &frameBaseToTcp);
 
     //Get TCP definition
-    mpGetToolData(group->tool, &retToolData);
+    mpGetToolData(tool, &retToolData);
     coordToolData.x = retToolData.x; coordToolData.y = retToolData.y; coordToolData.z = retToolData.z;
     coordToolData.rx = retToolData.rx; coordToolData.ry = retToolData.ry; coordToolData.rz = retToolData.rz;
 
@@ -390,29 +421,6 @@ void Ros_PositionMonitor_CalculateTransforms(int groupIndex, long* pulsePos_moto
 
     transform = &g_messages_PositionMonitor.transform->transforms.data[(groupIndex * NUMBER_TRANSFORM_LINKS_PER_ROBOT) + tfLink_FlangeToTcp].transform;
     Ros_MpCoord_To_GeomMsgsTransform(&coordToolData, transform);
-
-    //the active tool may have changed since the TCP frame was named (fi: through
-    //the 'select_motion_tool' service), so make sure the name matches the tool
-    //file used for the transform above
-    Ros_PositionMonitor_UpdateTcpFrameName(
-        &g_messages_PositionMonitor.transform->transforms.data[(groupIndex * NUMBER_TRANSFORM_LINKS_PER_ROBOT) + tfLink_FlangeToTcp].child_frame_id,
-        group->tool);
-}
-
-void Ros_PositionMonitor_UpdateTcpFrameName(rosidl_runtime_c__String* tcpFrameName, int tool)
-{
-    //TCP frames are named '<prefix>rN/tcp_<tool>' (see Ros_PositionMonitor_Initialize_TfPublisher(..))
-    char* toolNumber = strrchr(tcpFrameName->data, '_');
-    if (toolNumber == NULL)
-        return;
-    toolNumber += 1;
-
-    if (atoi(toolNumber) == tool)
-        return;
-
-    char formatBuffer[MAX_TF_FRAME_NAME_LENGTH];
-    snprintf(formatBuffer, MAX_TF_FRAME_NAME_LENGTH, "%.*s%d", (int)(toolNumber - tcpFrameName->data), tcpFrameName->data, tool);
-    rosidl_runtime_c__String__assign(tcpFrameName, formatBuffer);
 }
 
 void Ros_PositionMonitor_UpdateLocation()

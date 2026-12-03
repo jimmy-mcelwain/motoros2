@@ -15,7 +15,7 @@ static BOOL Ros_Testing_TcpFrameNameAfterToolChange(const char* initialName, int
     rosidl_runtime_c__String__assign(&name, initialName);
 
     Ros_PositionMonitor_UpdateTcpFrameName(&name, tool);
-    BOOL bSuccess = (strcmp(name.data, expectedName) == 0);
+    BOOL bSuccess = (strcmp(name.data, expectedName) == 0) && (name.size == strlen(expectedName));
 
     if (!bSuccess)
         Ros_Debug_BroadcastMsg("%s: '%s' + tool %d: expected '%s', got '%s'", __func__, initialName, tool, expectedName, name.data);
@@ -32,7 +32,7 @@ BOOL Ros_Testing_Ros_PositionMonitor_UpdateTcpFrameName()
     bSuccess &= Ros_Testing_TcpFrameNameAfterToolChange("r1/tcp_0", 0, "r1/tcp_0");
     bSuccess &= Ros_Testing_TcpFrameNameAfterToolChange("r2/tcp_12", 12, "r2/tcp_12");
 
-    //tool changed: name follows the active tool
+    //tool changed: name follows the selected tool
     bSuccess &= Ros_Testing_TcpFrameNameAfterToolChange("r1/tcp_0", 1, "r1/tcp_1");
     bSuccess &= Ros_Testing_TcpFrameNameAfterToolChange("r1/tcp_0", 63, "r1/tcp_63");
     bSuccess &= Ros_Testing_TcpFrameNameAfterToolChange("r1/tcp_63", 5, "r1/tcp_5");
